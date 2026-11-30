@@ -9,6 +9,8 @@
 #  25-Jul-2022 dwp  Revert last change - source NCBO ATC files were updated again to restore previous format
 #  27-Jul-2022 dwp  Adapt to possible naming schemes for class IDs (may be identified with "ATC" or "UATC")
 #  22-Oct-2024 dwp  Add standardization method for ATC data to handle potential stringified arrays
+#  30-Nov-2026 dwp  Infer the parent of classes with an empty "Parents" value from the ATC code (and warn about them);
+#                   stop the ID lineage at a missing or unknown parent instead of failing
 ##
 """
   Extract ATC term descriptions from NCBO ATC flat files.
@@ -106,10 +108,12 @@ class AtcProvider(StashableBase):
         pList = []
         try:
             pList.append(atcId)
-            pt = self.__atcD["parents"][atcId]
-            while (pt is not None) and (pt != 0):
+            pD = self.__atcD["parents"]
+            pt = pD.get(atcId)
+            # Stop at the root (None), or at a missing ('') or unknown parent, so the lineage only holds known classes
+            while pt and pt in pD and pt not in pList:
                 pList.append(pt)
-                pt = self.__atcD["parents"][pt]
+                pt = pD[pt]
         except Exception as e:
             logger.exception("Failing for %r with %s", atcId, str(e))
         #
@@ -190,7 +194,11 @@ class AtcProvider(StashableBase):
         return label
 
     def __extractHierarchy(self, atcL):
-        """ """
+        """Return the parent dictionary {classId: parentId}, with None for the top-level classes.
+
+        Classes with an empty "Parents" value (e.g., new codes in the 26-Nov-2026 BioPortal file) get the parent
+        inferred from their ATC code (see __inferParentId), or None if it can't be inferred.
+        """
         pD = {}
         nsATC = "http://purl.bioontology.org/ontology/ATC/"
         nsUATC = "http://purl.bioontology.org/ontology/UATC/"
@@ -206,10 +214,42 @@ class AtcProvider(StashableBase):
             pIdCode = None if "http://www.w3.org/2002/07/owl#Thing" in pIdCode else pIdCode
             pD[idCode] = pIdCode
         #
+        # Repair classes with no parent in the source data (an empty string, as opposed to None for the top level)
+        missingL = sorted(idCode for idCode, pIdCode in pD.items() if pIdCode is not None and not pIdCode.strip())
+        if missingL:
+            inferredD = {}
+            for idCode in missingL:
+                pIdCode = self.__inferParentId(idCode, pD)
+                pD[idCode] = pIdCode
+                inferredD[idCode] = pIdCode
+            unresolvedL = [idCode for idCode, pIdCode in inferredD.items() if pIdCode is None]
+            logger.warning(
+                "ATC source data has %d classes with no parent (report this to the ATC data source, BioPortal/NCBO); parents inferred from the ATC codes: %r",
+                len(missingL),
+                {idCode: pIdCode for idCode, pIdCode in inferredD.items() if pIdCode is not None},
+            )
+            if unresolvedL:
+                logger.warning("Could not infer a parent for %d ATC classes, loading them as top-level classes: %r", len(unresolvedL), unresolvedL)
+        #
         logger.info("Length of parent dictionary %d", len(pD))
         # for ky, vl in pD.items():
         #    logger.info(" %r  %r", ky, vl)
         return pD
+
+    def __inferParentId(self, idCode, pD):
+        """Infer the parent of an ATC class from its code, which has a fixed length per level:
+        1st level 'L' (1 char), 2nd 'L01' (3), 3rd 'L01E' (4), 4th 'L01EX' (5), 5th 'L01EX17' (7).
+
+        Args:
+            idCode (str): ATC class ID
+            pD (dict): parent dictionary (its keys are all known class IDs)
+
+        Returns:
+            str: parent class ID, or None if the code isn't a 2nd–5th level code or its parent isn't a known class
+        """
+        parentLength = {3: 1, 4: 3, 5: 4, 7: 5}.get(len(idCode))
+        pIdCode = idCode[:parentLength] if parentLength else None
+        return pIdCode if pIdCode and pIdCode in pD else None
 
     def __exportTreeNodeList(self, nD, pD, filterD=None):
         """Create node list from the ATC  parent and name/description dictionaries."""

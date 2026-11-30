@@ -98,3 +98,6 @@
                       archive short link (/birds/download/prd-all.cif.gz, /ligands/download/components.cif.gz,
                       /ligands/download/chem_comp_model.cif.gz), the same on the current and beta archives; drops the
                       archive layout check (requires the jshortlink short links, rcsb/jshortlink#14)
+ 30-Nov-2026  - V1.03 AtcProvider: infer the parent of ATC classes with an empty "Parents" value from the ATC code (BioPortal's
+                      26-Nov-2026 file has 4 such classes) and log a warning listing them; getIdLineage stops at a missing
+                      or unknown parent instead of failing

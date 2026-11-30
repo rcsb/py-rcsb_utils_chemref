@@ -5,7 +5,7 @@
 # Version: 0.001
 #
 # Update:
-#
+#  30-Nov-2026 dwp  Add an offline test for classes with no parent in the source data
 #
 ##
 """
@@ -54,10 +54,48 @@ class AtcProviderTests(unittest.TestCase):
         # for tn in tnL:
         #    logger.info(">>>node %r", tn)
 
+    def testMissingParents(self):
+        """Classes with an empty "Parents" value get the parent inferred from the ATC code (offline, no download)."""
+        ns = "http://purl.bioontology.org/ontology/ATC/"
+        rowL = [
+            ("L", "http://www.w3.org/2002/07/owl#Thing", "Antineoplastic and immunomodulating agents", "1"),
+            ("L01", ns + "L", "Antineoplastic agents", "2"),
+            ("L01E", ns + "L01", "Protein kinase inhibitors", "3"),
+            ("L01EX", ns + "L01E", "Other protein kinase inhibitors", "4"),
+            ("L01EX01", ns + "L01EX", "sunitinib", "5"),
+            ("L01EX17", "", "capmatinib", ""),
+            ("Z99ZZ99", "", "no known parent", ""),
+        ]
+        atcL = [{"Class ID": ns + cId, "Parents": pId, "Preferred Label": name, "Synonyms": "", "Definitions": "", "ATC LEVEL": level} for cId, pId, name, level in rowL]
+        atcP = AtcProvider(cachePath=os.path.join(self.__cachePath, "atc-missing-parents"), useCache=True)
+        with self.assertLogs("rcsb.utils.chemref.AtcProvider", level="WARNING") as logCm:
+            pD = atcP._AtcProvider__extractHierarchy(atcL)  # pylint: disable=protected-access
+        self.assertEqual(len(logCm.records), 2)
+        self.assertEqual(pD["L"], None)
+        self.assertEqual(pD["L01EX01"], "L01EX")
+        self.assertEqual(pD["L01EX17"], "L01EX")
+        self.assertEqual(pD["Z99ZZ99"], None)
+        #
+        atcP._AtcProvider__atcD = {"names": atcP._AtcProvider__extractNames(atcL), "parents": pD}  # pylint: disable=protected-access
+        self.assertEqual(atcP.getIdLineage("L01EX17"), ["L", "L01", "L01E", "L01EX", "L01EX17"])
+        self.assertEqual(atcP.getNameLineage("L01EX17")[-1], "capmatinib")
+        tnL = atcP.getTreeNodeList()
+        self.assertEqual(len(tnL), len(rowL))
+        self.assertTrue(all(tn["id"] for tn in tnL))
+        tnD = {tn["id"]: tn for tn in tnL}
+        self.assertEqual(tnD["L01EX17"]["parents"], ["L01EX"])
+        self.assertEqual(tnD["L01EX17"]["depth"], 4)
+        #
+        # A cache built before this fix holds '' for these parents: the lineage stops there instead of failing
+        atcP._AtcProvider__atcD["parents"]["L01EX17"] = ""  # pylint: disable=protected-access
+        self.assertEqual(atcP.getIdLineage("L01EX17"), ["L01EX17"])
+        self.assertEqual(atcP.getIdLineage("NOT_A_CODE"), ["NOT_A_CODE"])
+
 
 def readAtcInfo():
     suiteSelect = unittest.TestSuite()
     suiteSelect.addTest(AtcProviderTests("testReadAtcInfo"))
+    suiteSelect.addTest(AtcProviderTests("testMissingParents"))
     return suiteSelect
 
 
